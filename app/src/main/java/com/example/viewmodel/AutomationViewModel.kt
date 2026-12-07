@@ -66,8 +66,22 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
     },
   )
 
+  val sessionT3 = TabAutomationSession(
+    context = application,
+    tabKey = "T3",
+    initialTabId = 301,
+    profileName = "profile_t3",
+    vaultStorage = vaultStorage,
+    extensionZipManager = extensionZipManager,
+    extensionRuntimeHost = extensionRuntimeHost,
+    onVaultUpdated = {
+      vaultStorage.refreshSavedAccountsFlow()
+    },
+  )
+
   val stateT1: StateFlow<TabPaneState> = sessionT1.state
   val stateT2: StateFlow<TabPaneState> = sessionT2.state
+  val stateT3: StateFlow<TabPaneState> = sessionT3.state
 
   fun updatePassword(newPassword: String) {
     _password.value = newPassword
@@ -80,6 +94,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
     vaultStorage.setSavedCountry(norm)
     sessionT1.setCountry(norm)
     sessionT2.setCountry(norm)
+    sessionT3.setCountry(norm)
   }
 
   fun startBothTabs() {
@@ -92,16 +107,22 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
     val country = _selectedCountry.value
     sessionT1.startAutomation(pwd, country)
     sessionT2.startAutomation(pwd, country)
+    sessionT3.startAutomation(pwd, country)
   }
 
   fun stopBothTabs() {
     sessionT1.stopAutomation()
     sessionT2.stopAutomation()
-    _statusBanner.value = "Stopped both T1 and T2 automation"
+    sessionT3.stopAutomation()
+    _statusBanner.value = "Stopped T1, T2 and T3 automation"
   }
 
   fun toggleSingleTab(tabKey: String) {
-    val session = if (tabKey == "T1") sessionT1 else sessionT2
+    val session = when (tabKey) {
+      "T1" -> sessionT1
+      "T2" -> sessionT2
+      else -> sessionT3
+    }
     if (session.state.value.isRunning) {
       session.stopAutomation()
     } else {
@@ -185,6 +206,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
     super.onCleared()
     sessionT1.destroy()
     sessionT2.destroy()
+    sessionT3.destroy()
     extensionRuntimeHost.destroy()
   }
 }

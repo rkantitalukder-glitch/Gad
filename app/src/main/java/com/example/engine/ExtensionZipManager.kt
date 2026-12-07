@@ -1257,6 +1257,46 @@ class ExtensionZipManager(private val context: Context) {
       """.trimIndent()
     ).append("\n")
 
+    // 1b. Responsive 412px Viewport Fit (prevents hamburger menu collapse & horizontal button clipping in narrow 3-tab panes while keeping zoom disabled)
+    sb.append(
+      """
+      (function() {
+        try {
+          if (window !== window.top) return;
+          var proto = (window.location && window.location.protocol) || "";
+          if (proto !== "http:" && proto !== "https:") return;
+          var applyVp = function() {
+            try {
+              var vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+              var vp = document.querySelector('meta[name="viewport"]');
+              var content = vp ? String(vp.getAttribute("content") || "") : "";
+              if (vw > 0 && vw < 360 && !/width\s*=\s*412/i.test(content)) {
+                if (!vp) {
+                  vp = document.createElement("meta");
+                  vp.name = "viewport";
+                  (document.head || document.documentElement).appendChild(vp);
+                }
+                vp.setAttribute("content", "width=412, user-scalable=no");
+              }
+            } catch (e) {}
+          };
+          applyVp();
+          if (typeof requestAnimationFrame === "function") requestAnimationFrame(applyVp);
+          if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", applyVp, { once: true });
+          }
+          window.addEventListener("load", applyVp, { once: true });
+          window.addEventListener("resize", applyVp);
+          if (typeof MutationObserver === "function" && document.documentElement) {
+            var mo = new MutationObserver(function() { applyVp(); });
+            mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["content"] });
+            setTimeout(function() { try { mo.disconnect(); } catch (e) {} }, 8000);
+          }
+        } catch (e) {}
+      })();
+      """.trimIndent()
+    ).append("\n")
+
     // 2. Built-in Captcha Auto-Assist (runs across all http/https frames including anchor & bframe)
     if (_captchaAutoAssistEnabled.value && builtinCaptchaScript.isNotBlank()) {
       sb.append(

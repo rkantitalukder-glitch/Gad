@@ -3,6 +3,7 @@ package com.example
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -54,10 +55,41 @@ class MainActivity : ComponentActivity() {
       statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
       navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
     )
+    enableHighRefreshRate120Fps()
     setContent {
       MetaAutoProTheme {
         MetaAutoProApp()
       }
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun enableHighRefreshRate120Fps() {
+    runCatching {
+      val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        display ?: windowManager.defaultDisplay
+      } else {
+        windowManager.defaultDisplay
+      }
+      val modes = currentDisplay?.supportedModes ?: return
+      val currentMode = currentDisplay.mode
+      val sameResModes = modes.filter {
+        it.physicalWidth == currentMode.physicalWidth &&
+          it.physicalHeight == currentMode.physicalHeight
+      }.ifEmpty { modes.toList() }
+
+      val preferred120Mode = sameResModes
+        .filter { it.refreshRate >= 119f }
+        .minByOrNull { it.refreshRate }
+        ?: sameResModes.maxByOrNull { it.refreshRate }
+        ?: return
+
+      val lp = window.attributes
+      lp.preferredDisplayModeId = preferred120Mode.modeId
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        lp.preferredRefreshRate = preferred120Mode.refreshRate.coerceAtLeast(120f)
+      }
+      window.attributes = lp
     }
   }
 }
@@ -78,6 +110,7 @@ fun MetaAutoProApp(
 
   val stateT1 by viewModel.stateT1.collectAsStateWithLifecycle()
   val stateT2 by viewModel.stateT2.collectAsStateWithLifecycle()
+  val stateT3 by viewModel.stateT3.collectAsStateWithLifecycle()
 
   var showVaultSheet by remember { mutableStateOf(false) }
   var showExtensionsSheet by remember { mutableStateOf(false) }
@@ -95,7 +128,7 @@ fun MetaAutoProApp(
     expandedPane?.let { viewModel.togglePaneExpanded(it) }
   }
 
-  val isAnyRunning = stateT1.isRunning || stateT2.isRunning
+  val isAnyRunning = stateT1.isRunning || stateT2.isRunning || stateT3.isRunning
   val activeExtensionsCount = installedExtensions.count { it.enabled }
 
   Scaffold(
@@ -134,15 +167,20 @@ fun MetaAutoProApp(
 
       Spacer(modifier = Modifier.height(8.dp))
 
-      // STEP 3 & STEP 4: Side-by-Side Dual WebViews (T1 & T2) with Conditional Terminal / Browser
+      // STEP 3 & STEP 4: Side-by-Side Triple WebViews (T1, T2 & T3) with Conditional Terminal / Browser
       val weightT1 = when (expandedPane) {
-        "T1" -> 0.82f
-        "T2" -> 0.18f
+        "T1" -> 0.74f
+        "T2", "T3" -> 0.13f
         else -> 1f
       }
       val weightT2 = when (expandedPane) {
-        "T2" -> 0.82f
-        "T1" -> 0.18f
+        "T2" -> 0.74f
+        "T1", "T3" -> 0.13f
+        else -> 1f
+      }
+      val weightT3 = when (expandedPane) {
+        "T3" -> 0.74f
+        "T1", "T2" -> 0.13f
         else -> 1f
       }
 
@@ -150,7 +188,7 @@ fun MetaAutoProApp(
         modifier = Modifier
           .fillMaxWidth()
           .weight(1f),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
       ) {
         TabPaneView(
           session = viewModel.sessionT1,
@@ -171,6 +209,17 @@ fun MetaAutoProApp(
           onToggleRun = { viewModel.toggleSingleTab("T2") },
           modifier = Modifier
             .weight(weightT2)
+            .fillMaxHeight(),
+        )
+
+        TabPaneView(
+          session = viewModel.sessionT3,
+          paneState = stateT3,
+          isExpanded = expandedPane == "T3",
+          onToggleExpand = { viewModel.togglePaneExpanded("T3") },
+          onToggleRun = { viewModel.toggleSingleTab("T3") },
+          modifier = Modifier
+            .weight(weightT3)
             .fillMaxHeight(),
         )
       }

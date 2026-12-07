@@ -2,6 +2,8 @@ package com.example.engine
 
 import android.annotation.SuppressLint
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebSettings
@@ -12,6 +14,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ProfileHandles(
   val cookieManager: CookieManager,
@@ -70,6 +73,7 @@ object WebViewProfileHelper {
       javaScriptCanOpenWindowsAutomatically = true
       setSupportMultipleWindows(false)
       mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+      cacheMode = WebSettings.LOAD_DEFAULT
       mediaPlaybackRequiresUserGesture = false
       allowContentAccess = true
       allowFileAccess = false
@@ -188,12 +192,42 @@ object WebViewProfileHelper {
     }
   }
 
-  fun clearAllSessionData(webView: WebView, handles: ProfileHandles) {
+  fun clearAllSessionData(webView: WebView, handles: ProfileHandles, includeDiskCache: Boolean = false) {
     handles.cookieManager.removeAllCookies(null)
     handles.cookieManager.flush()
     handles.webStorage.deleteAllData()
-    webView.clearCache(true)
+    webView.clearCache(includeDiskCache)
     webView.clearFormData()
     webView.clearHistory()
+  }
+
+  fun clearAllSessionDataAsync(
+    webView: WebView,
+    handles: ProfileHandles,
+    includeDiskCache: Boolean = false,
+    onDone: () -> Unit,
+  ) {
+    val handler = Handler(Looper.getMainLooper())
+    val finished = AtomicBoolean(false)
+    fun finishOnce() {
+      if (finished.compareAndSet(false, true)) {
+        handler.post { onDone() }
+      }
+    }
+
+    handler.postDelayed({ finishOnce() }, 650L)
+
+    runCatching {
+      handles.webStorage.deleteAllData()
+      webView.clearCache(includeDiskCache)
+      webView.clearFormData()
+      webView.clearHistory()
+      handles.cookieManager.removeAllCookies {
+        runCatching { handles.cookieManager.flush() }
+        finishOnce()
+      }
+    }.onFailure {
+      finishOnce()
+    }
   }
 }

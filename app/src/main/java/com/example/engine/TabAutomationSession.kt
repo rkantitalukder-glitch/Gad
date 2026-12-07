@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
@@ -74,20 +76,28 @@ data class TabPaneState(
     get() {
       val s = currentStep.lowercase()
       val u = currentUrl.lowercase()
-      return s in setOf(
-        "open_muse",
-        "fill_muse_email",
-        "click_continue_muse",
-        "fill_muse_code",
-        "handle_verification_and_selfie",
-        "waitlist_check",
-      ) ||
-        u.contains("muse.ai") ||
-        u.contains("/checkpoints/") ||
-        u.contains("recaptcha") ||
-        u.contains("hcaptcha") ||
-        u.contains("turnstile") ||
-        u.contains("arkose")
+      if (s in setOf(
+          "open_muse",
+          "fill_muse_email",
+          "click_continue_muse",
+          "fill_muse_code",
+          "handle_verification_and_selfie",
+          "waitlist_check",
+        )
+      ) {
+        return true
+      }
+      val isMetaOnlyStep = s.startsWith("open_meta") ||
+        s.startsWith("open_2fa") ||
+        s.startsWith("open_contact") ||
+        s.startsWith("clear_") ||
+        s.startsWith("save_") ||
+        s.startsWith("cooling") ||
+        s.startsWith("restarting") ||
+        s.startsWith("reloading") ||
+        s.startsWith("rate-limit") ||
+        s.startsWith("recovering")
+      return !isMetaOnlyStep && u.contains("muse.ai")
     }
 
   val shouldShowBrowser: Boolean
@@ -123,6 +133,15 @@ class TabAutomationSession(
 
   private val _state = MutableStateFlow(TabPaneState(tabKey = tabKey))
   val state: StateFlow<TabPaneState> = _state.asStateFlow()
+
+  @Volatile private var liveCurrentUrl: String = "about:blank"
+  @Volatile private var livePageStatus: String = "complete"
+  @Volatile private var livePageTitle: String = ""
+
+  private val clickLock = Any()
+  private var lastClickSig: String = ""
+  private var lastClickAtMs: Long = 0L
+  private var lastNativeTapAtMs: Long = 0L
 
   private var targetProfileHandles: ProfileHandles? = null
   private var targetWebViewInstance: WebView? = null
@@ -204,7 +223,9 @@ class TabAutomationSession(
 
     wv.webChromeClient = object : WebChromeClient() {
       override fun onReceivedTitle(view: WebView?, title: String?) {
-        _state.update { it.copy(pageTitle = title.orEmpty()) }
+        val cleanTitle = title.orEmpty()
+        livePageTitle = cleanTitle
+        _state.update { it.copy(pageTitle = cleanTitle) }
       }
 
       override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
@@ -268,12 +289,41 @@ class TabAutomationSession(
       override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
         val cleanUrl = url ?: "about:blank"
         framePorts.clear()
+        // Flush any stale evaluateJavascript waiters from the outgoing document immediately
+        val staleKeys = pendingExecuteScripts.keys.toList()
+        for (k in staleKeys) {
+          pendingExecuteScripts.remove(k)?.let { bid ->
+            resolveEngineCall(bid, true, "[]")
+          }
+        }
+        liveCurrentUrl = cleanUrl
+        livePageStatus = "loading"
         _state.update { it.copy(currentUrl = cleanUrl, pageStatus = "loading") }
         dispatchTabUpdatedToEngine("loading", cleanUrl)
       }
 
+      override fun onPageCommitVisible(view: WebView?, url: String?) {
+        val cleanUrl = url ?: view?.url ?: return
+        if (cleanUrl.isNotBlank() && cleanUrl != liveCurrentUrl) {
+          liveCurrentUrl = cleanUrl
+          _state.update { it.copy(currentUrl = cleanUrl) }
+          dispatchTabUpdatedToEngine(livePageStatus, cleanUrl)
+        }
+      }
+
+      override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+        val cleanUrl = url ?: return
+        if (cleanUrl.isNotBlank() && cleanUrl != liveCurrentUrl) {
+          liveCurrentUrl = cleanUrl
+          _state.update { it.copy(currentUrl = cleanUrl) }
+          dispatchTabUpdatedToEngine(livePageStatus, cleanUrl)
+        }
+      }
+
       override fun onPageFinished(view: WebView?, url: String?) {
         val cleanUrl = url ?: view?.url ?: "about:blank"
+        liveCurrentUrl = cleanUrl
+        livePageStatus = "complete"
         _state.update { it.copy(currentUrl = cleanUrl, pageStatus = "complete") }
         dispatchTabUpdatedToEngine("complete", cleanUrl)
         if (view != null && (cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://"))) {
@@ -421,8 +471,12 @@ class TabAutomationSession(
       val wv = targetWebViewInstance
       val handles = targetProfileHandles
       if (wv != null && handles != null) {
-        WebViewProfileHelper.clearAllSessionData(wv, handles)
-        wv.loadUrl("about:blank")
+        WebViewProfileHelper.clearAllSessionDataAsync(wv, handles, includeDiskCache = false) {
+          liveCurrentUrl = "about:blank"
+          livePageStatus = "complete"
+          _state.update { it.copy(currentUrl = "about:blank", pageStatus = "complete") }
+          wv.loadUrl("about:blank")
+        }
       }
     }
     appendSystemLog("Cleared isolated session cookies and storage.")
@@ -489,13 +543,12 @@ class TabAutomationSession(
   }
 
   private fun buildTabJson(tabId: Int = activeVirtualTabId.get()): JSONObject {
-    val snap = _state.value
     return JSONObject().apply {
       put("id", tabId)
-      put("url", snap.currentUrl)
-      put("status", snap.pageStatus)
+      put("url", liveCurrentUrl)
+      put("status", livePageStatus)
       put("active", true)
-      put("title", snap.pageTitle)
+      put("title", livePageTitle)
     }
   }
 
@@ -619,9 +672,13 @@ class TabAutomationSession(
   }
 
   override fun updateTabUrl(url: String) {
+    liveCurrentUrl = url
+    livePageStatus = if (url == "about:blank") "complete" else "loading"
     mainHandler.post {
-      _state.update { it.copy(currentUrl = url, pageStatus = "loading") }
+      _state.update { it.copy(currentUrl = url, pageStatus = livePageStatus) }
+      targetWebViewInstance?.stopLoading()
       targetWebViewInstance?.loadUrl(url)
+      dispatchTabUpdatedToEngine(livePageStatus, url)
     }
   }
 
@@ -684,6 +741,40 @@ class TabAutomationSession(
     fun onScriptResult(scriptCallId: String, resultsJson: String) {
       val engineBridgeId = pendingExecuteScripts.remove(scriptCallId) ?: return
       resolveEngineCall(engineBridgeId, true, resultsJson)
+    }
+
+    @JavascriptInterface
+    fun recordClickCandidate(signature: String, normX: Double, normY: Double) {
+      if (signature.isBlank() || normX <= 0.0 || normX >= 1.0 || normY <= 0.0 || normY >= 1.0) return
+      val now = System.currentTimeMillis()
+      val shouldNativeTap: Boolean
+      synchronized(clickLock) {
+        val repeated = signature == lastClickSig && (now - lastClickAtMs) in 180L..5000L
+        val cooledDown = (now - lastNativeTapAtMs) > 650L
+        shouldNativeTap = repeated && cooledDown
+        lastClickSig = signature
+        lastClickAtMs = now
+        if (shouldNativeTap) {
+          lastNativeTapAtMs = now
+        }
+      }
+      if (shouldNativeTap) {
+        mainHandler.postDelayed({
+          val wv = targetWebViewInstance ?: return@postDelayed
+          if (wv.width <= 0 || wv.height <= 0) return@postDelayed
+          val px = (normX.toFloat() * wv.width.toFloat()).coerceIn(4f, wv.width - 4f)
+          val py = (normY.toFloat() * wv.height.toFloat()).coerceIn(4f, wv.height - 4f)
+          val downTime = SystemClock.uptimeMillis()
+          val downEv = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, px, py, 0)
+          val upEv = MotionEvent.obtain(downTime, downTime + 45L, MotionEvent.ACTION_UP, px, py, 0)
+          runCatching {
+            wv.dispatchTouchEvent(downEv)
+            wv.dispatchTouchEvent(upEv)
+          }
+          downEv.recycle()
+          upEv.recycle()
+        }, 55L)
+      }
     }
   }
 
@@ -831,10 +922,16 @@ class TabAutomationSession(
     fun tabsUpdate(bridgeId: String, tabId: Int, updatePropsJson: String) {
       val props = runCatching { JSONObject(updatePropsJson) }.getOrDefault(JSONObject())
       val destUrl = props.optString("url", "")
+      if (destUrl.isNotBlank()) {
+        liveCurrentUrl = destUrl
+        livePageStatus = if (destUrl == "about:blank") "complete" else "loading"
+      }
       mainHandler.post {
         if (destUrl.isNotBlank()) {
-          _state.update { it.copy(currentUrl = destUrl, pageStatus = "loading") }
+          _state.update { it.copy(currentUrl = destUrl, pageStatus = livePageStatus) }
+          targetWebViewInstance?.stopLoading()
           targetWebViewInstance?.loadUrl(destUrl)
+          dispatchTabUpdatedToEngine(livePageStatus, destUrl)
         }
         resolveEngineCall(bridgeId, true, buildTabJson(if (tabId > 0) tabId else activeVirtualTabId.get()).toString())
       }
@@ -846,19 +943,24 @@ class TabAutomationSession(
       val destUrl = props.optString("url", "about:blank").ifBlank { "about:blank" }
       val newId = nextVirtualTabId.incrementAndGet()
       activeVirtualTabId.set(newId)
+      liveCurrentUrl = destUrl
+      livePageStatus = if (destUrl == "about:blank") "complete" else "loading"
       mainHandler.post {
-        _state.update { it.copy(currentUrl = destUrl, pageStatus = if (destUrl == "about:blank") "complete" else "loading") }
+        _state.update { it.copy(currentUrl = destUrl, pageStatus = livePageStatus) }
         targetWebViewInstance?.stopLoading()
         targetWebViewInstance?.loadUrl(destUrl)
+        dispatchTabUpdatedToEngine(livePageStatus, destUrl)
         resolveEngineCall(bridgeId, true, buildTabJson(newId).toString())
       }
     }
 
     @JavascriptInterface
     fun tabsReload(bridgeId: String, tabId: Int) {
+      livePageStatus = "loading"
       mainHandler.post {
         _state.update { it.copy(pageStatus = "loading") }
         targetWebViewInstance?.reload()
+        dispatchTabUpdatedToEngine("loading", liveCurrentUrl)
         resolveEngineCall(bridgeId, true, buildTabJson(if (tabId > 0) tabId else activeVirtualTabId.get()).toString())
       }
     }
@@ -884,6 +986,8 @@ class TabAutomationSession(
       val scriptCallId = "sc_${nextCommandId.getAndIncrement()}"
       pendingExecuteScripts[scriptCallId] = bridgeId
 
+      val isClickRunner = fnSource.contains("closestClickable")
+
       // Embed fnSource directly so evaluateJavascript bypasses page CSP unsafe-eval restrictions
       val wrapperJs = """
         (function() {
@@ -891,8 +995,39 @@ class TabAutomationSession(
           var __allFrames = $allFrames;
           var __args = $argsJson;
           var __fnSrc = ${JSONObject.quote(fnSource)};
+          var __trackClicks = $isClickRunner;
+          var __clickedEl = null;
+          var __origScrollIntoView = __trackClicks && Element.prototype && Element.prototype.scrollIntoView;
+          if (__origScrollIntoView) {
+            Element.prototype.scrollIntoView = function() {
+              try { __clickedEl = this; } catch (e) {}
+              return __origScrollIntoView.apply(this, arguments);
+            };
+          }
           var __out = [];
+          function __restoreScroll() {
+            if (__origScrollIntoView && Element.prototype) {
+              try { Element.prototype.scrollIntoView = __origScrollIntoView; } catch (e) {}
+            }
+          }
+          function __reportCandidate(topRes) {
+            try {
+              if (!__trackClicks || !__clickedEl || !(topRes && topRes.ok)) return;
+              if (!window.__MetaTargetBridge || typeof window.__MetaTargetBridge.recordClickCandidate !== "function") return;
+              var r = __clickedEl.getBoundingClientRect();
+              var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+              var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+              if (r && r.width > 1 && r.height > 1 && vw > 0 && vh > 0) {
+                var nx = Math.max(0.02, Math.min(0.98, (r.left + r.width * 0.5) / vw));
+                var ny = Math.max(0.02, Math.min(0.98, (r.top + r.height * 0.5) / vh));
+                var lbl = String(__clickedEl.getAttribute && (__clickedEl.getAttribute("aria-label") || "") || __clickedEl.innerText || "").replace(/\s+/g, " ").trim().slice(0, 48).toLowerCase();
+                var sig = String(__clickedEl.tagName || "") + ":" + lbl + "|" + String(location.pathname || "");
+                window.__MetaTargetBridge.recordClickCandidate(sig, nx, ny);
+              }
+            } catch (e) {}
+          }
           function __finish() {
+            __restoreScroll();
             try {
               if (window.__MetaTargetBridge && typeof window.__MetaTargetBridge.onScriptResult === "function") {
                 window.__MetaTargetBridge.onScriptResult(__cid, JSON.stringify(__out));
@@ -904,7 +1039,10 @@ class TabAutomationSession(
             var __topPromise = Promise.resolve(__topFn.apply(null, __args));
             var __tasks = [
               __topPromise.then(
-                function(res) { __out.push({ frameId: 0, result: res === undefined ? null : res }); },
+                function(res) {
+                  __reportCandidate(res);
+                  __out.push({ frameId: 0, result: res === undefined ? null : res });
+                },
                 function() { __out.push({ frameId: 0, result: null }); }
               )
             ];
@@ -948,7 +1086,7 @@ class TabAutomationSession(
 
       // Safety timeout so broken/navigating frames never hang JS awaiters
       scope.launch {
-        kotlinx.coroutines.delay(4500)
+        kotlinx.coroutines.delay(2600)
         if (pendingExecuteScripts.remove(scriptCallId) != null) {
           resolveEngineCall(bridgeId, true, "[]")
         }
@@ -983,9 +1121,12 @@ class TabAutomationSession(
         val wv = targetWebViewInstance
         val handles = targetProfileHandles
         if (wv != null && handles != null) {
-          WebViewProfileHelper.clearAllSessionData(wv, handles)
+          WebViewProfileHelper.clearAllSessionDataAsync(wv, handles, includeDiskCache = false) {
+            resolveEngineCall(bridgeId, true, "{}")
+          }
+        } else {
+          resolveEngineCall(bridgeId, true, "{}")
         }
-        resolveEngineCall(bridgeId, true, "{}")
       }
     }
 

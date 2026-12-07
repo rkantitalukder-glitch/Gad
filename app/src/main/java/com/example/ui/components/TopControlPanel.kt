@@ -170,7 +170,7 @@ fun TopControlPanel(
               overflow = TextOverflow.Ellipsis,
             )
             Text(
-              text = if (isAnyRunning) "DUAL ENGINE ACTIVE" else "DUAL WEBVIEW READY",
+              text = if (isAnyRunning) "TRIPLE ENGINE ACTIVE" else "TRIPLE WEBVIEW READY",
               style = MaterialTheme.typography.labelSmall,
               color = if (isAnyRunning) NeonGreen else NeonBlue,
               maxLines = 1,

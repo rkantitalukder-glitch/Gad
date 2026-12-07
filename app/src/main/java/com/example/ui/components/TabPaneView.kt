@@ -93,72 +93,105 @@ fun TabPaneView(
       )
       .testTag("tab_pane_${paneState.tabKey.lowercase()}")
   ) {
-    // Pane Header
-    Row(
+    // Compact 2-Row Pane Header designed cleanly for 3 side-by-side columns
+    Column(
       modifier = Modifier
         .fillMaxWidth()
         .background(GlassSurfaceElevated)
-        .padding(horizontal = 8.dp, vertical = 5.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
+        .padding(horizontal = 6.dp, vertical = 4.dp),
+      verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
       Row(
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.weight(1f),
+        horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Box(
-          modifier = Modifier
-            .size(8.dp)
-            .clip(CircleShape)
-            .background(
-              when {
-                paneState.isRunning && showingBrowser -> NeonBlue
-                paneState.isRunning -> NeonGreen
-                else -> TextMuted
-              }
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.weight(1f),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(7.dp)
+              .clip(CircleShape)
+              .background(
+                when {
+                  paneState.isRunning && showingBrowser -> NeonBlue
+                  paneState.isRunning -> NeonGreen
+                  else -> TextMuted
+                }
+              )
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(
+            text = "${paneState.tabKey} #${paneState.taskCount}",
+            style = MaterialTheme.typography.labelMedium,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+          IconButton(
+            onClick = onToggleRun,
+            modifier = Modifier
+              .size(26.dp)
+              .testTag("toggle_run_${paneState.tabKey.lowercase()}"),
+          ) {
+            Icon(
+              imageVector = if (paneState.isRunning) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+              contentDescription = if (paneState.isRunning) "Stop ${paneState.tabKey}" else "Start ${paneState.tabKey}",
+              tint = if (paneState.isRunning) CyberRed else NeonGreen,
+              modifier = Modifier.size(15.dp),
             )
-        )
-        Spacer(modifier = Modifier.width(5.dp))
-        Text(
-          text = "${paneState.tabKey} #${paneState.taskCount}",
-          style = MaterialTheme.typography.labelMedium,
-          fontWeight = FontWeight.Bold,
-          color = TextPrimary,
-          maxLines = 1,
-        )
-        Spacer(modifier = Modifier.width(5.dp))
-        Text(
-          text = paneState.currentStep,
-          style = MaterialTheme.typography.labelSmall,
-          color = accentColor,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
+          }
+
+          IconButton(
+            onClick = onToggleExpand,
+            modifier = Modifier
+              .size(26.dp)
+              .testTag("expand_${paneState.tabKey.lowercase()}"),
+          ) {
+            Icon(
+              imageVector = if (isExpanded) Icons.Filled.CloseFullscreen else Icons.Filled.OpenInFull,
+              contentDescription = if (isExpanded) "Restore Split View" else "Expand ${paneState.tabKey}",
+              tint = TextSecondary,
+              modifier = Modifier.size(13.dp),
+            )
+          }
+        }
       }
 
       Row(
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
       ) {
         // Conditional View Toggle Pill (AUTO / TERM / WEB)
         Surface(
           onClick = { session.toggleViewOverride() },
-          shape = RoundedCornerShape(6.dp),
+          shape = RoundedCornerShape(5.dp),
           color = if (showingBrowser) NeonBlueDim else NeonGreenDim,
           border = BorderStroke(0.8.dp, accentColor.copy(alpha = 0.55f)),
           modifier = Modifier.testTag("toggle_view_${paneState.tabKey.lowercase()}"),
         ) {
           Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Icon(
               imageVector = if (showingBrowser) Icons.Filled.Public else Icons.Filled.Terminal,
               contentDescription = "Switch Terminal or Browser view",
               tint = accentColor,
-              modifier = Modifier.size(12.dp),
+              modifier = Modifier.size(10.dp),
             )
-            Spacer(modifier = Modifier.width(3.dp))
+            Spacer(modifier = Modifier.width(2.dp))
             Text(
               text = when (paneState.viewOverride) {
                 PaneViewModeOverride.AUTO -> if (showingBrowser) "MUSE" else "TERM"
@@ -166,51 +199,33 @@ fun TabPaneView(
                 PaneViewModeOverride.FORCE_TERMINAL -> "LOG"
               },
               style = MaterialTheme.typography.labelSmall,
-              fontSize = 9.sp,
+              fontSize = 8.sp,
               color = accentColor,
             )
           }
         }
 
-        IconButton(
-          onClick = onToggleRun,
-          modifier = Modifier
-            .size(30.dp)
-            .testTag("toggle_run_${paneState.tabKey.lowercase()}"),
-        ) {
-          Icon(
-            imageVector = if (paneState.isRunning) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-            contentDescription = if (paneState.isRunning) "Stop ${paneState.tabKey}" else "Start ${paneState.tabKey}",
-            tint = if (paneState.isRunning) CyberRed else NeonGreen,
-            modifier = Modifier.size(16.dp),
-          )
-        }
+        Text(
+          text = paneState.currentStep,
+          style = MaterialTheme.typography.labelSmall,
+          fontSize = 9.sp,
+          color = accentColor,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
 
         IconButton(
           onClick = { session.reloadCurrentPage() },
           modifier = Modifier
-            .size(28.dp)
+            .size(22.dp)
             .testTag("reload_${paneState.tabKey.lowercase()}"),
         ) {
           Icon(
             imageVector = Icons.Filled.Refresh,
             contentDescription = "Reload ${paneState.tabKey}",
             tint = TextSecondary,
-            modifier = Modifier.size(14.dp),
-          )
-        }
-
-        IconButton(
-          onClick = onToggleExpand,
-          modifier = Modifier
-            .size(28.dp)
-            .testTag("expand_${paneState.tabKey.lowercase()}"),
-        ) {
-          Icon(
-            imageVector = if (isExpanded) Icons.Filled.CloseFullscreen else Icons.Filled.OpenInFull,
-            contentDescription = if (isExpanded) "Restore Split View" else "Expand ${paneState.tabKey}",
-            tint = TextSecondary,
-            modifier = Modifier.size(14.dp),
+            modifier = Modifier.size(13.dp),
           )
         }
       }
@@ -390,7 +405,7 @@ private fun HackerTerminalOverlay(
             color = NeonGreenText.copy(alpha = 0.8f),
           )
           Text(
-            text = "> Switches to Full WebView on Muse AI & Captcha.",
+            text = "> Switches to Full WebView on Muse AI.",
             fontFamily = JetBrainsMonoFontFamily,
             fontSize = 10.sp,
             color = NeonBlue,
