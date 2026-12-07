@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.SavedAccountRecord
 import com.example.data.VaultStorage
+import com.example.engine.ExtensionRuntimeHost
 import com.example.engine.ExtensionZipManager
 import com.example.engine.InstalledZipExtension
 import com.example.engine.TabAutomationSession
@@ -21,6 +22,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   val vaultStorage = VaultStorage(application)
   val extensionZipManager = ExtensionZipManager(application)
+  val extensionRuntimeHost = ExtensionRuntimeHost(application, vaultStorage, extensionZipManager)
 
   private val _password = MutableStateFlow(vaultStorage.getSavedPassword())
   val password: StateFlow<String> = _password.asStateFlow()
@@ -45,6 +47,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
     profileName = "profile_t1",
     vaultStorage = vaultStorage,
     extensionZipManager = extensionZipManager,
+    extensionRuntimeHost = extensionRuntimeHost,
     onVaultUpdated = {
       vaultStorage.refreshSavedAccountsFlow()
     },
@@ -57,6 +60,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
     profileName = "profile_t2",
     vaultStorage = vaultStorage,
     extensionZipManager = extensionZipManager,
+    extensionRuntimeHost = extensionRuntimeHost,
     onVaultUpdated = {
       vaultStorage.refreshSavedAccountsFlow()
     },
@@ -181,5 +185,6 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
     super.onCleared()
     sessionT1.destroy()
     sessionT2.destroy()
+    extensionRuntimeHost.destroy()
   }
 }

@@ -39,6 +39,7 @@ data class HttpBridgeResult(
   val statusText: String,
   val headers: JSONObject,
   val body: String,
+  val bodyBase64: String? = null,
 )
 
 class VaultStorage(private val context: Context) {
@@ -277,6 +278,8 @@ class VaultStorage(private val context: Context) {
     method: String,
     headersJson: String,
     bodyStr: String?,
+    bodyIsBase64: Boolean = false,
+    returnBase64: Boolean = false,
   ): HttpBridgeResult {
     val reqBuilder = Request.Builder().url(url)
     val hdrObj = runCatching { JSONObject(headersJson) }.getOrDefault(JSONObject())
@@ -302,7 +305,12 @@ class VaultStorage(private val context: Context) {
     val upperMethod = method.uppercase().ifBlank { "GET" }
     if (upperMethod in setOf("POST", "PUT", "PATCH", "DELETE")) {
       val mediaType = contentType.toMediaTypeOrNull()
-      val body = (bodyStr ?: "").toRequestBody(mediaType)
+      val body = if (bodyIsBase64 && !bodyStr.isNullOrEmpty()) {
+        val rawBytes = Base64.decode(bodyStr, Base64.DEFAULT)
+        rawBytes.toRequestBody(mediaType)
+      } else {
+        (bodyStr ?: "").toRequestBody(mediaType)
+      }
       reqBuilder.method(upperMethod, body)
     } else {
       reqBuilder.method(upperMethod, null)
@@ -313,12 +321,15 @@ class VaultStorage(private val context: Context) {
       for (name in response.headers.names()) {
         respHeaders.put(name.lowercase(), response.headers[name] ?: "")
       }
-      val respBody = response.body?.string() ?: ""
+      val rawBytes = response.body?.bytes() ?: ByteArray(0)
+      val respBody = if (returnBase64) "" else String(rawBytes, Charsets.UTF_8)
+      val respB64 = if (returnBase64) Base64.encodeToString(rawBytes, Base64.NO_WRAP) else null
       return HttpBridgeResult(
         status = response.code,
         statusText = response.message.ifBlank { "OK" },
         headers = respHeaders,
         body = respBody,
+        bodyBase64 = respB64,
       )
     }
   }

@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,11 +19,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
@@ -32,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -48,8 +53,11 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.data.SavedAccountRecord
+import com.example.engine.ExtensionRuntimeHost
 import com.example.engine.InstalledZipExtension
 import com.example.ui.theme.BorderGlass
 import com.example.ui.theme.BorderSubtle
@@ -228,6 +236,7 @@ fun ExtensionManagerBottomSheet(
   onPickExtensionZip: () -> Unit,
   onOpenLimewireLink: () -> Unit,
   onToggleExtension: (String, Boolean) -> Unit,
+  onOpenExtensionConfig: (InstalledZipExtension) -> Unit,
   onRemoveExtension: (String) -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -252,7 +261,7 @@ fun ExtensionManagerBottomSheet(
       )
       Spacer(modifier = Modifier.height(4.dp))
       Text(
-        text = "Injects unpacked Chrome extension content_scripts & built-in captcha helper into both T1 and T2 WebViews.",
+        text = "Runs Chrome extension background workers & all-frames content scripts (including reCAPTCHA iframes) in T1 & T2.",
         style = MaterialTheme.typography.bodySmall,
         color = TextSecondary,
       )
@@ -398,13 +407,23 @@ fun ExtensionManagerBottomSheet(
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
+                val bgTag = if (ext.background.hasBackground) " + BG worker" else ""
                 Text(
-                  text = "${ext.rules.size} content script rule(s)",
+                  text = "${ext.rules.size} rule(s)$bgTag",
                   style = MaterialTheme.typography.bodySmall,
                   color = NeonBlue,
                 )
               }
               Row(verticalAlignment = Alignment.CenterVertically) {
+                if (ext.configEntryPath != null) {
+                  IconButton(onClick = { onOpenExtensionConfig(ext) }) {
+                    Icon(
+                      imageVector = Icons.Filled.Settings,
+                      contentDescription = "Open ${ext.name} settings",
+                      tint = NeonBlue,
+                    )
+                  }
+                }
                 Switch(
                   checked = ext.enabled,
                   onCheckedChange = { onToggleExtension(ext.id, it) },
@@ -424,6 +443,71 @@ fun ExtensionManagerBottomSheet(
             }
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+fun ExtensionConfigWebViewDialog(
+  extension: InstalledZipExtension,
+  runtimeHost: ExtensionRuntimeHost,
+  onDismiss: () -> Unit,
+) {
+  val entryPath = extension.configEntryPath ?: return
+  Dialog(onDismissRequest = onDismiss) {
+    Surface(
+      shape = RoundedCornerShape(16.dp),
+      color = GlassSurfaceElevated,
+      border = BorderStroke(1.dp, NeonBlue.copy(alpha = 0.55f)),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .background(DeepDarkBg)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = extension.name,
+              style = MaterialTheme.typography.titleSmall,
+              color = TextPrimary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = "Extension Settings / Popup",
+              style = MaterialTheme.typography.bodySmall,
+              color = NeonBlue,
+            )
+          }
+          IconButton(onClick = onDismiss) {
+            Icon(
+              imageVector = Icons.Filled.Close,
+              contentDescription = "Close extension settings",
+              tint = TextSecondary,
+            )
+          }
+        }
+
+        AndroidView(
+          factory = { ctx ->
+            WebView(ctx).apply {
+              layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+              )
+              runtimeHost.configureExtensionPopupWebView(this, extension, entryPath)
+            }
+          },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(440.dp),
+        )
       }
     }
   }

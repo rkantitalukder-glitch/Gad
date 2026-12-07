@@ -35,6 +35,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.engine.InstalledZipExtension
+import com.example.ui.components.ExtensionConfigWebViewDialog
 import com.example.ui.components.ExtensionManagerBottomSheet
 import com.example.ui.components.LIMEWIRE_EXTENSION_URL
 import com.example.ui.components.TabPaneView
@@ -79,6 +81,7 @@ fun MetaAutoProApp(
 
   var showVaultSheet by remember { mutableStateOf(false) }
   var showExtensionsSheet by remember { mutableStateOf(false) }
+  var activeConfigExtension by remember { mutableStateOf<InstalledZipExtension?>(null) }
 
   val zipPickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument()
@@ -205,8 +208,17 @@ fun MetaAutoProApp(
         }
       },
       onToggleExtension = viewModel::toggleExtensionEnabled,
+      onOpenExtensionConfig = { ext -> activeConfigExtension = ext },
       onRemoveExtension = viewModel::removeExtension,
       onDismiss = { showExtensionsSheet = false },
+    )
+  }
+
+  activeConfigExtension?.let { ext ->
+    ExtensionConfigWebViewDialog(
+      extension = ext,
+      runtimeHost = viewModel.extensionRuntimeHost,
+      onDismiss = { activeConfigExtension = null },
     )
   }
 }

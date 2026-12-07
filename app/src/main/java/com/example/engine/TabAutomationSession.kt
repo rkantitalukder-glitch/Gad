@@ -17,7 +17,12 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.example.data.VaultStorage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -27,6 +32,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -94,13 +100,14 @@ data class TabPaneState(
 
 class TabAutomationSession(
   private val context: Context,
-  val tabKey: String,
+  override val tabKey: String,
   initialTabId: Int,
   private val profileName: String,
   private val vaultStorage: VaultStorage,
   private val extensionZipManager: ExtensionZipManager,
+  private val extensionRuntimeHost: ExtensionRuntimeHost,
   private val onVaultUpdated: () -> Unit,
-) {
+) : TargetTabHost {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val mainHandler = Handler(Looper.getMainLooper())
   private val nextVirtualTabId = AtomicInteger(initialTabId)
@@ -111,6 +118,8 @@ class TabAutomationSession(
 
   private val pendingCommands = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
   private val pendingExecuteScripts = ConcurrentHashMap<String, String>() // callId -> engineBridgeCallId
+  private val framePorts = ConcurrentHashMap<String, ExtensionRuntimeHost.FramePortEntry>()
+  private val pendingFrameEvalReplies = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
 
   private val _state = MutableStateFlow(TabPaneState(tabKey = tabKey))
   val state: StateFlow<TabPaneState> = _state.asStateFlow()
@@ -118,10 +127,36 @@ class TabAutomationSession(
   private var targetProfileHandles: ProfileHandles? = null
   private var targetWebViewInstance: WebView? = null
   private var engineWebViewInstance: WebView? = null
+  private var docStartScriptHandler: ScriptHandler? = null
 
   private val assetLoader = WebViewAssetLoader.Builder()
     .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
     .build()
+
+  init {
+    extensionRuntimeHost.registerTabHost(this)
+    scope.launch {
+      extensionZipManager.bundleVersion.collectLatest {
+        mainHandler.post {
+          targetWebViewInstance?.let { wv ->
+            installOrRefreshDocumentStartScripts(wv)
+          }
+        }
+      }
+    }
+  }
+
+  private fun installOrRefreshDocumentStartScripts(wv: WebView) {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+    runCatching {
+      docStartScriptHandler?.remove()
+      docStartScriptHandler = null
+      val bundle = extensionZipManager.buildDocumentStartScriptBundle()
+      if (bundle.isNotBlank()) {
+        docStartScriptHandler = WebViewCompat.addDocumentStartJavaScript(wv, bundle, setOf("*"))
+      }
+    }
+  }
 
   @Synchronized
   fun getOrCreateTargetWebView(hostContext: Context): WebView {
@@ -137,6 +172,35 @@ class TabAutomationSession(
     val wv = WebView(hostContext)
     targetProfileHandles = WebViewProfileHelper.configureTargetWebView(wv, profileName)
     wv.addJavascriptInterface(TargetJsBridge(), "__MetaTargetBridge")
+
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+      runCatching {
+        WebViewCompat.addWebMessageListener(
+          wv,
+          "__metaExtPort",
+          setOf("*"),
+        ) { _, message: WebMessageCompat, _, _, replyProxy: JavaScriptReplyProxy ->
+          val raw = message.data ?: return@addWebMessageListener
+          val parsed = runCatching { JSONObject(raw) }.getOrNull()
+          val kind = parsed?.optString("kind", "").orEmpty()
+          if (kind == "tabMessageReply" || kind == "evalFnReply") {
+            val cid = parsed?.optString("callId", "").orEmpty()
+            if (cid.isNotBlank()) {
+              pendingFrameEvalReplies.remove(cid)?.complete(parsed!!)
+            }
+          } else {
+            extensionRuntimeHost.handleFrameWebMessage(
+              tabHost = this@TabAutomationSession,
+              frameRegistry = framePorts,
+              rawMessage = raw,
+              replyProxy = replyProxy,
+            )
+          }
+        }
+      }
+    }
+
+    installOrRefreshDocumentStartScripts(wv)
 
     wv.webChromeClient = object : WebChromeClient() {
       override fun onReceivedTitle(view: WebView?, title: String?) {
@@ -172,6 +236,16 @@ class TabAutomationSession(
       ): WebResourceResponse? {
         val uri = request?.url ?: return null
         if (uri.host == "appassets.androidplatform.net") {
+          val path = uri.path.orEmpty()
+          if (path.startsWith("/ext/")) {
+            val rest = path.removePrefix("/ext/")
+            val slash = rest.indexOf('/')
+            if (slash > 0) {
+              val extId = rest.substring(0, slash)
+              val rel = rest.substring(slash + 1)
+              extensionZipManager.resolveExtensionAssetResponse(extId, rel)?.let { return it }
+            }
+          }
           return assetLoader.shouldInterceptRequest(uri)
         }
         if (blockMediaRequests.get()) {
@@ -193,6 +267,7 @@ class TabAutomationSession(
 
       override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
         val cleanUrl = url ?: "about:blank"
+        framePorts.clear()
         _state.update { it.copy(currentUrl = cleanUrl, pageStatus = "loading") }
         dispatchTabUpdatedToEngine("loading", cleanUrl)
       }
@@ -202,7 +277,9 @@ class TabAutomationSession(
         _state.update { it.copy(currentUrl = cleanUrl, pageStatus = "complete") }
         dispatchTabUpdatedToEngine("complete", cleanUrl)
         if (view != null && (cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://"))) {
-          injectExtensionsAndCaptcha(view, cleanUrl)
+          if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            injectExtensionsAndCaptcha(view, cleanUrl)
+          }
         }
       }
 
@@ -219,6 +296,8 @@ class TabAutomationSession(
 
       override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
         appendSystemLog("WebView renderer restarted — recovering tab...")
+        framePorts.clear()
+        docStartScriptHandler = null
         mainHandler.post {
           val old = targetWebViewInstance
           if (old != null) {
@@ -406,6 +485,7 @@ class TabAutomationSession(
     mainHandler.post {
       engineWebViewInstance?.evaluateJavascript(js, null)
     }
+    extensionRuntimeHost.notifyTabUpdated(tabId, changeInfo.toString(), tabObj.toString())
   }
 
   private fun buildTabJson(tabId: Int = activeVirtualTabId.get()): JSONObject {
@@ -416,6 +496,154 @@ class TabAutomationSession(
       put("status", snap.pageStatus)
       put("active", true)
       put("title", snap.pageTitle)
+    }
+  }
+
+  // --- TargetTabHost implementation for imported Chrome extensions ---
+
+  override fun getActiveTabId(): Int = activeVirtualTabId.get()
+
+  override fun getTabJson(): JSONObject = buildTabJson()
+
+  override fun getTargetWebView(): WebView? = targetWebViewInstance
+
+  override fun sendTabMessageToFrames(
+    extId: String,
+    messageJson: String,
+    frameId: String?,
+    onReply: (Boolean, String) -> Unit,
+  ) {
+    val targets = if (!frameId.isNullOrBlank() && framePorts.containsKey(frameId)) {
+      listOfNotNull(framePorts[frameId])
+    } else {
+      framePorts.values.toList()
+    }
+    if (targets.isEmpty()) {
+      onReply(true, "null")
+      return
+    }
+    val msgVal = runCatching { JSONObject("{\"v\":$messageJson}").get("v") }.getOrDefault(messageJson)
+    scope.launch {
+      val waiters = mutableListOf<CompletableDeferred<JSONObject>>()
+      for (entry in targets) {
+        val cid = "tm_${nextCommandId.getAndIncrement()}"
+        val d = CompletableDeferred<JSONObject>()
+        pendingFrameEvalReplies[cid] = d
+        waiters.add(d)
+        val pkt = JSONObject().apply {
+          put("kind", "tabMessage")
+          put("callId", cid)
+          put("extId", extId)
+          put("message", msgVal)
+        }
+        mainHandler.post {
+          runCatching { entry.replyProxy.postMessage(pkt.toString()) }
+            .onFailure { pendingFrameEvalReplies.remove(cid)?.complete(JSONObject()) }
+        }
+      }
+      var finalJson = "null"
+      withTimeoutOrNull(4000) {
+        for (d in waiters) {
+          val r = d.await()
+          val candidate = r.optString("resultJson", "null")
+          if (candidate != "null" && candidate.isNotBlank()) {
+            finalJson = candidate
+            break
+          }
+        }
+      }
+      onReply(true, finalJson)
+    }
+  }
+
+  override fun executeExtensionScript(
+    allFrames: Boolean,
+    files: List<String>,
+    fnSrc: String,
+    argsJson: String,
+    onDone: (String) -> Unit,
+  ) {
+    val wv = targetWebViewInstance
+    if (wv == null) {
+      onDone("[]")
+      return
+    }
+    if (fnSrc.isNotBlank() && allFrames && framePorts.isNotEmpty()) {
+      val argsArr = runCatching { JSONArray(argsJson) }.getOrDefault(JSONArray())
+      scope.launch {
+        val out = JSONArray()
+        for ((idx, entry) in framePorts.values.withIndex()) {
+          val cid = "ef_${nextCommandId.getAndIncrement()}"
+          val d = CompletableDeferred<JSONObject>()
+          pendingFrameEvalReplies[cid] = d
+          val pkt = JSONObject().apply {
+            put("kind", "evalFn")
+            put("callId", cid)
+            put("fnSrc", fnSrc)
+            put("args", argsArr)
+          }
+          mainHandler.post {
+            runCatching { entry.replyProxy.postMessage(pkt.toString()) }
+              .onFailure { pendingFrameEvalReplies.remove(cid)?.complete(JSONObject()) }
+          }
+          val resObj = withTimeoutOrNull(3000) { d.await() }
+          out.put(JSONObject().apply {
+            put("frameId", if (entry.isTop) 0 else idx + 1)
+            put("result", resObj?.opt("result") ?: JSONObject.NULL)
+          })
+        }
+        onDone(out.toString())
+      }
+      return
+    }
+    onDone("[]")
+  }
+
+  override fun insertExtensionCss(
+    allFrames: Boolean,
+    files: List<String>,
+    cssText: String,
+    onDone: () -> Unit,
+  ) {
+    val wv = targetWebViewInstance
+    if (wv != null && cssText.isNotBlank()) {
+      val quoted = JSONObject.quote(cssText)
+      mainHandler.post {
+        wv.evaluateJavascript(
+          "(function(){try{var s=document.createElement('style');s.textContent=$quoted;(document.head||document.documentElement).appendChild(s);}catch(e){}})();",
+          null
+        )
+      }
+    }
+    onDone()
+  }
+
+  override fun updateTabUrl(url: String) {
+    mainHandler.post {
+      _state.update { it.copy(currentUrl = url, pageStatus = "loading") }
+      targetWebViewInstance?.loadUrl(url)
+    }
+  }
+
+  override fun createTabUrl(url: String): JSONObject {
+    updateTabUrl(url)
+    return buildTabJson()
+  }
+
+  override fun reloadTab() = reloadCurrentPage()
+
+  override fun broadcastStorageChanged(extId: String, changesJson: String, area: String) {
+    val changesObj = runCatching { JSONObject(changesJson) }.getOrDefault(JSONObject())
+    val pkt = JSONObject().apply {
+      put("kind", "storageChanged")
+      put("extId", extId)
+      put("area", area)
+      put("changes", changesObj)
+    }.toString()
+    mainHandler.post {
+      for (entry in framePorts.values) {
+        runCatching { entry.replyProxy.postMessage(pkt) }
+      }
     }
   }
 
@@ -438,8 +666,12 @@ class TabAutomationSession(
   }
 
   fun destroy() {
+    extensionRuntimeHost.unregisterTabHost(tabKey)
     scope.cancel()
+    framePorts.clear()
     mainHandler.post {
+      runCatching { docStartScriptHandler?.remove() }
+      docStartScriptHandler = null
       runCatching { engineWebViewInstance?.destroy() }
       runCatching { targetWebViewInstance?.destroy() }
       engineWebViewInstance = null
