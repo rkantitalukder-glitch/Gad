@@ -1,6 +1,7 @@
 package com.example.engine
 
 import android.annotation.SuppressLint
+import android.os.Build
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebSettings
@@ -49,6 +50,9 @@ object WebViewProfileHelper {
     webView.isVerticalScrollBarEnabled = true
     webView.isHorizontalScrollBarEnabled = false
     webView.setInitialScale(0)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+    }
 
     webView.settings.apply {
       javaScriptEnabled = true
@@ -87,6 +91,11 @@ object WebViewProfileHelper {
 
   @SuppressLint("SetJavaScriptEnabled")
   fun configureEngineWebView(webView: WebView) {
+    // Headless JS engine never needs hardware GPU surfaces/rendernodes
+    webView.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+    }
     webView.settings.apply {
       javaScriptEnabled = true
       domStorageEnabled = true

@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import android.view.ViewGroup
 import android.webkit.WebView
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -39,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import com.example.engine.PaneViewModeOverride
 import com.example.engine.TabAutomationSession
 import com.example.engine.TabPaneState
@@ -224,20 +225,23 @@ fun TabPaneView(
     ) {
       // CRITICAL: Keep TargetWebView mounted at full pane size even when Terminal overlay is active,
       // so helpers.js DOM visibility & getBoundingClientRect() checks always succeed!
-      AndroidView(
-        factory = { hostContext ->
-          val wv: WebView = session.getOrCreateTargetWebView(hostContext)
-          (wv.parent as? ViewGroup)?.removeView(wv)
-          wv.layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-          )
-          wv
-        },
-        modifier = Modifier
-          .fillMaxSize()
-          .testTag("webview_${paneState.tabKey.lowercase()}"),
-      )
+      key(paneState.webViewGeneration) {
+        AndroidView(
+          factory = { hostContext ->
+            val wv: WebView = session.getOrCreateTargetWebView(hostContext)
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.layoutParams = ViewGroup.LayoutParams(
+              ViewGroup.LayoutParams.MATCH_PARENT,
+              ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            wv
+          },
+          modifier = Modifier
+            .fillMaxSize()
+            .zIndex(0f)
+            .testTag("webview_${paneState.tabKey.lowercase()}"),
+        )
+      }
 
       // Live floating URL strip when Muse AI Full Browser is active
       if (showingBrowser) {
@@ -245,6 +249,7 @@ fun TabPaneView(
           modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
+            .zIndex(1f)
             .background(Color(0xCC06090F))
             .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
@@ -285,7 +290,9 @@ fun TabPaneView(
         visible = !showingBrowser,
         enter = fadeIn(),
         exit = fadeOut(),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+          .fillMaxSize()
+          .zIndex(2f),
       ) {
         HackerTerminalOverlay(
           paneState = paneState,

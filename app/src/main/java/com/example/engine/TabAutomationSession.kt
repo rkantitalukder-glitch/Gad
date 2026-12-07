@@ -62,6 +62,7 @@ data class TabPaneState(
   val viewOverride: PaneViewModeOverride = PaneViewModeOverride.AUTO,
   val logs: List<TerminalLogLine> = emptyList(),
   val lastError: String? = null,
+  val webViewGeneration: Int = 0,
 ) {
   val isMuseBrowserPhase: Boolean
     get() {
@@ -224,6 +225,7 @@ class TabAutomationSession(
             runCatching { old.destroy() }
           }
           targetWebViewInstance = null
+          _state.update { it.copy(webViewGeneration = it.webViewGeneration + 1) }
         }
         return true
       }
