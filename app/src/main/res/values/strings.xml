@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Meta Auto Pro</string>
+    <string name="label_password_hint">Account Password (min 6 chars)</string>
+    <string name="label_start_both">Start Both Tabs</string>
+    <string name="label_stop_both">Stop Both Tabs</string>
+    <string name="label_download_xlsx">Export XLSX</string>
+    <string name="label_clear_vault">Clear Vault</string>
+    <string name="label_extension_zip">Extension ZIP</string>
+</resources>

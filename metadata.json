@@ -1,0 +1,6 @@
+{
+  "name": "Meta Auto Pro",
+  "description": "Dual-tab WebView automation for Meta AI, Muse AI, TempMail OTP, Human Verification, 2FA TOTP, and XLSX Vault export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

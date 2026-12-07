@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Meta Auto Pro Engine</title>
+</head>
+<body>
+  <script src="chrome_android_shim.js"></script>
+  <script src="mail.js"></script>
+  <script src="totp.js"></script>
+  <script src="xlsx.js"></script>
+  <script src="helpers.js"></script>
+  <script src="background.js"></script>
+  <script>
+    if (typeof window.__fireInstalled === "function") {
+      window.__fireInstalled();
+    }
+    if (window.AndroidEngineBridge && typeof window.AndroidEngineBridge.onEngineReady === "function") {
+      window.AndroidEngineBridge.onEngineReady();
+    }
+  </script>
+</body>
+</html>
